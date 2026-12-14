@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>Bus Speed Logger</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #171b22; --line: #262c36; --text: #e8ebf0;
+    --muted: #8b93a1; --accent: #4fc3f7; --accent2: #ffb74d; --bad: #ef5350; --good: #66bb6a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px 14px 32px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  #status { font-size: 13px; color: var(--muted); }
+  #status.live { color: var(--good); }
+  #status.err { color: var(--bad); }
+  .speed { text-align: center; padding: 18px 0 8px; }
+  #speedNum { font-size: 96px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #speedUnit { font-size: 18px; color: var(--muted); margin-left: 4px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 14px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+  .stat .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .stat .v { font-size: 19px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .chartwrap { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px; }
+  canvas { width: 100%; height: 240px; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); padding: 4px 6px 2px; }
+  .sw { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  button { font: inherit; font-size: 16px; font-weight: 600; padding: 14px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: #062230; border-color: var(--accent); }
+  button.stop { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button:disabled { opacity: .4; cursor: default; }
+  .full { grid-column: 1 / -1; }
+  .row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px;
+    font-size: 14px; color: var(--muted); }
+  select { font: inherit; background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.45; margin-top: 16px; }
+  .note b { color: var(--text); font-weight: 600; }
+  #wake { font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Bus Speed Logger</h1>
+    <span id="status">Ready</span>
+  </header>
+
+  <div class="speed">
+    <span id="speedNum">–</span><span id="speedUnit">km/h</span>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">Max</div><div class="v" id="sMax">–</div></div>
+    <div class="stat"><div class="k">Average</div><div class="v" id="sAvg">–</div></div>
+    <div class="stat"><div class="k">Distance</div><div class="v" id="sDist">–</div></div>
+    <div class="stat"><div class="k">Time</div><div class="v" id="sTime">0:00</div></div>
+    <div class="stat"><div class="k">Points</div><div class="v" id="sPts">0</div></div>
+    <div class="stat"><div class="k">GPS ±</div><div class="v" id="sAcc">–</div></div>
+  </div>
+
+  <div class="chartwrap">
+    <canvas id="chart"></canvas>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--accent)"></span>Speed</span>
+      <span><span class="sw" style="background:var(--accent2)"></span>Smoothed (5 pts)</span>
+    </div>
+  </div>
+
+  <div class="buttons">
+    <button id="btnStart" class="primary full">Start recording</button>
+    <button id="btnCsv" disabled>Export CSV</button>
+    <button id="btnClear" disabled>Clear</button>
+  </div>
+
+  <div class="row">
+    <label for="unit">Units</label>
+    <select id="unit">
+      <option value="kmh">km/h</option>
+      <option value="mps">m/s</option>
+      <option value="mph">mph</option>
+    </select>
+  </div>
+  <div class="row"><span>Screen awake</span><span id="wake">off</span></div>
+
+  <p class="note">
+    <b>Keep this tab open with the screen on.</b> Chrome stops GPS when the screen turns off,
+    so the page asks your phone to stay awake while recording. Turn brightness down to save battery.
+    Sit near a window and wait about 30 seconds for a good GPS fix.
+  </p>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const UNITS = { kmh: { f: 3.6, label: "km/h" }, mps: { f: 1, label: "m/s" }, mph: { f: 2.236936, label: "mph" } };
+  let unit = "kmh";
+  let pts = [];            // {t (ms epoch), lat, lon, acc, gpsSpeed, calcSpeed, speed}
+  let watchId = null, t0 = null, wakeLock = null, timer = null, dist = 0;
+
+  // ---------- storage (best effort, so a reload doesn't lose a ride) ----------
+  function save() { try { localStorage.setItem("busSpeedPts", JSON.stringify(pts)); } catch (e) {} }
+  function load() {
+    try {
+      const s = localStorage.getItem("busSpeedPts");
+      if (s) { pts = JSON.parse(s) || []; }
+    } catch (e) { pts = []; }
+    if (pts.length) { t0 = pts[0].t; recomputeDist(); }
+  }
+  try { const u = localStorage.getItem("busSpeedUnit"); if (u && UNITS[u]) unit = u; } catch (e) {}
+
+  // ---------- geometry ----------
+  function haversine(a, b) {
+    const R = 6371000, toR = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * toR, dLon = (b.lon - a.lon) * toR;
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  function recomputeDist() {
+    dist = 0;
+    for (let i = 1; i < pts.length; i++) dist += haversine(pts[i - 1], pts[i]);
+  }
+
+  // ---------- GPS ----------
+  function onPos(p) {
+    const c = p.coords;
+    const pt = { t: p.timestamp || Date.now(), lat: c.latitude, lon: c.longitude, acc: c.accuracy,
+                 gpsSpeed: (c.speed == null || isNaN(c.speed)) ? null : c.speed, calcSpeed: null, speed: null };
+    const prev = pts[pts.length - 1];
+    if (prev) {
+      const dt = (pt.t - prev.t) / 1000;
+      if (dt <= 0) return;                       // duplicate fix
+      const d = haversine(prev, pt);
+      pt.calcSpeed = d / dt;
+      dist += d;
+    }
+    if (t0 === null) t0 = pt.t;
+    // Prefer the phone's Doppler speed; fall back to distance/time between fixes.
+    pt.speed = pt.gpsSpeed != null ? pt.gpsSpeed : (pt.calcSpeed != null ? pt.calcSpeed : 0);
+    pts.push(pt);
+    setStatus("Recording", "live");
+    update();
+    if (pts.length % 5 === 0) save();
+  }
+  function onErr(e) {
+    const msg = { 1: "Location permission denied", 2: "No GPS signal yet", 3: "GPS timeout, retrying" }[e.code] || e.message;
+    setStatus(msg, e.code === 1 ? "err" : "");
+    if (e.code === 1) stop();
+  }
+
+  async function start() {
+    if (!("geolocation" in navigator)) { setStatus("No GPS in this browser", "err"); return; }
+    if (!window.isSecureContext) { setStatus("Needs https to use GPS", "err"); return; }
+    setStatus("Waiting for GPS…", "");
+    watchId = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    $("btnStart").textContent = "Stop recording";
+    $("btnStart").className = "stop full";
+    timer = setInterval(updateTime, 1000);
+    await requestWake();
+  }
+  function stop() {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    clearInterval(timer);
+    releaseWake();
+    $("btnStart").textContent = pts.length ? "Resume recording" : "Start recording";
+    $("btnStart").className = "primary full";
+    if (pts.length) setStatus("Stopped", "");
+    save();
+    update();
+  }
+
+  // ---------- keep screen on ----------
+  async function requestWake() {
+    if (!("wakeLock" in navigator)) { $("wake").textContent = "not supported – keep screen on manually"; return; }
+    try {
+      wakeLock = await navigator.wakeLock.request("screen");
+      $("wake").textContent = "on";
+      wakeLock.addEventListener("release", () => { $("wake").textContent = "off"; });
+    } catch (e) { $("wake").textContent = "blocked – keep screen on manually"; }
+  }
+  function releaseWake() { try { wakeLock && wakeLock.release(); } catch (e) {} wakeLock = null; }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && watchId !== null) requestWake();
+  });
+
+  // ---------- UI ----------
+  function setStatus(text, cls) { $("status").textContent = text; $("status").className = cls || ""; }
+  function fmt(v, d = 1) { return v == null || !isFinite(v) ? "–" : v.toFixed(d); }
+  function fmtTime(s) {
+    s = Math.max(0, Math.floor(s));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(ss).padStart(2, "0");
+  }
+  function updateTime() {
+    if (t0 !== null) $("sTime").textContent = fmtTime(((watchId !== null ? Date.now() : pts[pts.length - 1].t) - t0) / 1000);
+  }
+  function smoothed() {
+    const n = 5, out = [];
+    for (let i = 0; i < pts.length; i++) {
+      let s = 0, k = 0;
+      for (let j = Math.max(0, i - n + 1); j <= i; j++) { s += pts[j].speed; k++; }
+      out.push(s / k);
+    }
+    return out;
+  }
+  function update() {
+    const f = UNITS[unit].f;
+    $("speedUnit").textContent = UNITS[unit].label;
+    const last = pts[pts.length - 1];
+    $("speedNum").textContent = last ? fmt(last.speed * f, unit === "mps" ? 1 : 0) : "–";
+    $("sPts").textContent = pts.length;
+    $("sAcc").textContent = last ? Math.round(last.acc) + " m" : "–";
+    if (pts.length) {
+      const max = Math.max(...pts.map(p => p.speed));
+      const dur = (last.t - pts[0].t) / 1000;
+      $("sMax").textContent = fmt(max * f, 0);
+      $("sAvg").textContent = dur > 0 ? fmt(dist / dur * f, 0) : "–";
+      $("sDist").textContent = dist >= 1000 ? (dist / 1000).toFixed(2) + " km" : Math.round(dist) + " m";
+      updateTime();
+    } else {
+      ["sMax", "sAvg", "sDist", "sAcc"].forEach(id => $(id).textContent = "–");
+      $("sTime").textContent = "0:00";
+    }
+    $("btnCsv").disabled = !pts.length;
+    $("btnClear").disabled = !pts.length || watchId !== null;
+    draw();
+  }
+
+  // ---------- chart ----------
+  function draw() {
+    const cv = $("chart"), dpr = window.devicePixelRatio || 1;
+    const W = cv.clientWidth, H = cv.clientHeight;
+    if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const L = 38, R = 8, T = 10, B = 24, pw = W - L - R, ph = H - T - B;
+    const f = UNITS[unit].f;
+    const xs = pts.map(p => (p.t - t0) / 1000);
+    const ys = pts.map(p => p.speed * f);
+    const sm = smoothed().map(v => v * f);
+    const xMax = Math.max(60, xs.length ? xs[xs.length - 1] : 0);
+    const yTop = niceMax(Math.max(10 * (unit === "mps" ? 0.3 : 1), ...ys));
+    const X = x => L + (x / xMax) * pw, Y = y => T + ph - (y / yTop) * ph;
+
+    g.font = "11px system-ui, sans-serif"; g.fillStyle = "#8b93a1"; g.strokeStyle = "#262c36"; g.lineWidth = 1;
+    // y grid
+    g.textAlign = "right"; g.textBaseline = "middle";
+    for (let i = 0; i <= 4; i++) {
+      const v = yTop * i / 4, y = Math.round(Y(v)) + .5;
+      g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+      g.fillText(v % 1 ? v.toFixed(1) : v, L - 6, y);
+    }
+    // x ticks
+    g.textAlign = "center"; g.textBaseline = "top";
+    const step = niceStep(xMax / 5);
+    for (let x = 0; x <= xMax + 1e-6; x += step) g.fillText(fmtTime(x), X(x), T + ph + 6);
+
+    if (!pts.length) {
+      g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = "#8b93a1"; g.font = "13px system-ui, sans-serif";
+      g.fillText("Speed vs time appears here", L + pw / 2, T + ph / 2);
+      return;
+    }
+    line(xs, ys, "#4fc3f7", 1.5, X, Y, g);
+    line(xs, sm, "#ffb74d", 2.2, X, Y, g);
+  }
+  function line(xs, ys, color, w, X, Y, g) {
+    g.strokeStyle = color; g.lineWidth = w; g.lineJoin = "round"; g.beginPath();
+    xs.forEach((x, i) => i ? g.lineTo(X(x), Y(ys[i])) : g.moveTo(X(x), Y(ys[i])));
+    if (xs.length === 1) { g.arc(X(xs[0]), Y(ys[0]), 2, 0, 7); }
+    g.stroke();
+  }
+  function niceMax(v) { const s = niceStep(v / 4); return Math.ceil(v / s) * s; }
+  function niceStep(raw) {
+    const p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+  }
+
+  // ---------- export ----------
+  async function exportCsv() {
+    const head = "time_s,timestamp_iso,lat,lon,accuracy_m,gps_speed_mps,calc_speed_mps,speed_mps,speed_kmh";
+    const rows = pts.map(p => [((p.t - t0) / 1000).toFixed(2), new Date(p.t).toISOString(),
+      p.lat.toFixed(7), p.lon.toFixed(7), p.acc.toFixed(1),
+      p.gpsSpeed == null ? "" : p.gpsSpeed.toFixed(3), p.calcSpeed == null ? "" : p.calcSpeed.toFixed(3),
+      p.speed.toFixed(3), (p.speed * 3.6).toFixed(2)].join(","));
+    const csv = head + "\n" + rows.join("\n") + "\n";
+    const d = new Date(t0), pad = n => String(n).padStart(2, "0");
+    const name = `bus-speed-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.csv`;
+    const blob = new Blob([csv], { type: "text/csv" });
+    try {
+      const file = new File([blob], name, { type: "text/csv" });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+    } catch (e) { if (e && e.name === "AbortError") return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  // ---------- wiring ----------
+  $("btnStart").onclick = () => watchId === null ? start() : stop();
+  $("btnCsv").onclick = exportCsv;
+  $("btnClear").onclick = () => {
+    if (!confirm("Delete this recording?")) return;
+    pts = []; t0 = null; dist = 0; save(); setStatus("Ready", "");
+    $("btnStart").textContent = "Start recording"; update();
+  };
+  $("unit").value = unit;
+  $("unit").onchange = e => { unit = e.target.value; try { localStorage.setItem("busSpeedUnit", unit); } catch (_) {} update(); };
+  window.addEventListener("resize", draw);
+
+  load();
+  if (pts.length) { setStatus("Previous ride loaded", ""); $("btnStart").textContent = "Resume recording"; }
+  update();
+})();
+</script>
+</body>
+</html>
